@@ -1,0 +1,12 @@
+HEURES MESURE - application Android
+
+OBTENIR L'APK (gratuit, sans rien installer sur votre PC) :
+1. Créez un compte sur github.com puis un nouveau dépôt (repository) PRIVÉ.
+2. Cliquez "uploading an existing file" et glissez TOUT le contenu de ce dossier
+   (y compris le dossier .github, www, package.json, capacitor.config.json).
+3. Onglet "Actions" > "Build APK" > "Run workflow". Attendez environ 5 minutes.
+4. Ouvrez l'exécution terminée > "Artifacts" > téléchargez "Heures-Mesure-APK".
+5. Dézippez, envoyez app-debug.apk sur le téléphone et installez-le
+   (autorisez "installer des applications inconnues" si demandé).
+
+TESTER SANS APK : ouvrez www/index.html dans Chrome sur le téléphone.

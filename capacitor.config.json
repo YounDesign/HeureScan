@@ -1,0 +1,6 @@
+{
+  "appId": "com.mesures.heures",
+  "appName": "Heures Mesure",
+  "webDir": "www",
+  "android": { "backgroundColor": "#14202b" }
+}
