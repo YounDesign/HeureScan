@@ -424,9 +424,16 @@ const entHash = () => JSON.stringify(S.entries);
 const pending = () => !!C.url && entHash()!==C.hash;
 async function gcall(payload){
   const r = await fetch(C.url,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(Object.assign({token:C.token},payload))});
-  return await r.json();
+  const t = await r.text();
+  try{ return JSON.parse(t); }catch(e){ const er=new Error("html"); throw er; }
 }
-function scheduleSync(){ if(!C.url) return; renderStatus(); clearTimeout(syncTimer); syncTimer=setTimeout(()=>syncNow(),1500); }
+const AIDE = "Vérifiez :\n1) l'adresse se termine par /exec (pas /dev)\n2) le déploiement a « Qui a accès : Tout le monde »\n3) après toute modification du script : Déployer › Gérer les déploiements › crayon › Version : Nouvelle version › Déployer\n4) vous avez de la connexion internet\n\nTest : ouvrez l'adresse dans le navigateur du téléphone. Vous devez voir « Heures Mesure : le script fonctionne. »";
+function scheduleSync(){
+  if(!C.url) return;
+  if(pending() && !C.since){ C.since=Date.now(); saveC(); }   // début de l'attente (pour le délai choisi)
+  renderStatus(); clearTimeout(syncTimer);
+  if(!(C.delay>0)) syncTimer=setTimeout(()=>syncNow(),1500);   // délai 0 = après chaque modification
+}
 async function syncNow(force){
   if(!C.url || syncBusy) return;
   const h = entHash();
@@ -435,7 +442,7 @@ async function syncNow(force){
   syncBusy=true; renderStatus();
   try{
     const r = await gcall({action:"replace", entries:S.entries, rev:(C.rev==null?null:C.rev), force:!!force});
-    if(r.ok){ C.rev=r.rev; C.hash=h; C.last=Date.now(); C.err=""; }
+    if(r.ok){ C.rev=r.rev; C.hash=h; C.last=Date.now(); C.err=""; C.since=0; }
     else if(r.error==="conflict"){ C.err="conflict"; C.remote=r.count; }
     else C.err = r.error==="vide" ? "" : (r.error||"erreur");
   }catch(e){ C.err="offline"; }
@@ -458,16 +465,22 @@ async function askConflict(){
   else renderStatus();
 }
 async function connect(){
-  const url=$("#g-url").value.trim(), token=$("#g-token").value.trim();
-  if(!/^https:\/\/script\.google\.com\//.test(url)){ toast("L'adresse doit commencer par https://script.google.com/"); return; }
+  const url=$("#g-url").value.replace(/\s+/g,""), token=$("#g-token").value.trim();
+  if(!/^https:\/\/script\.google\.com\//.test(url)){ alert("L'adresse doit commencer par https://script.google.com/ (c'est l'« URL de l'application Web » donnée après le déploiement)."); return; }
+  if(/\/dev(\?.*)?$/.test(url)){ alert("Cette adresse (/dev) est l'adresse de test. Utilisez l'« URL de l'application Web » qui se termine par /exec."); return; }
   if(!token){ toast("Indiquez le mot de passe"); return; }
   C={url,token,rev:null,hash:null}; saveC(); toast("Connexion…");
   try{
     const r = await gcall({action:"info"});
-    if(!r.ok){ C={}; saveC(); toast(r.error==="token"?"Mot de passe incorrect":r.error==="token-non-change"?"Changez le mot de passe dans le script Google":"Erreur : "+r.error); render(); return; }
+    if(!r.ok){ C={}; saveC(); render();
+      if(r.error==="token") alert("Mot de passe incorrect.\n\nIl doit être identique à celui écrit dans le script (ligne const TOKEN = '…'). Si vous venez de le modifier dans le script, il faut REDÉPLOYER : Déployer › Gérer les déploiements › crayon › Version : Nouvelle version › Déployer.");
+      else if(r.error==="token-non-change") alert("Le script contient encore « CHANGEZ-MOI » (ou n'a pas été redéployé après la modification).\n\nChangez le mot de passe dans le script, enregistrez, puis Déployer › Gérer les déploiements › crayon › Version : Nouvelle version › Déployer.");
+      else alert("Erreur renvoyée par le script : "+r.error);
+      return; }
     if(r.count>0 && !S.entries.length){ if(confirm(`Le Sheet contient ${r.count} ligne(s). Les récupérer sur ce téléphone ?`)) await pullMerge(); }
     else await syncNow();
-  }catch(e){ C={}; saveC(); toast("Impossible de joindre le script : vérifiez l'adresse et la connexion"); }
+  }catch(e){ C={}; saveC();
+    alert((e.message==="html" ? "Le script a répondu une page Google au lieu d'une réponse du script (en général : accès non réglé sur « Tout le monde », ou mauvaise adresse).\n\n" : "Impossible de joindre le script.\n\n")+AIDE); }
   render();
 }
 function ago(t){ const m=Math.round((Date.now()-t)/60000); return m<1?"à l'instant":m<60?`il y a ${m} min`:m<1440?`il y a ${Math.round(m/60)} h`:new Date(t).toLocaleDateString("fr-FR"); }
@@ -482,14 +495,17 @@ function statusInfo(){
 }
 function renderStatus(){ $("#sub").textContent = statusInfo().ic; if(view.tab==="reglages" && C.url) render(); }
 window.addEventListener("online",()=>syncNow());
-document.addEventListener("visibilitychange",()=>{ if(!document.hidden) syncNow(); });
-setInterval(()=>{ if(pending()) syncNow(); },60000);
+document.addEventListener("visibilitychange",()=>syncNow());   // à la sortie de l'appli comme au retour
+window.addEventListener("pagehide",()=>syncNow());
+setInterval(()=>{ if(pending() && (!(C.delay>0) || Date.now()-(C.since||Date.now())>=C.delay*60000)) syncNow(); },20000);
 
 function gCard(){
   if(C.url){ const st=statusInfo();
     return `<div class="card"><b>Google Sheet</b>
       <p class="${st.cls==="bad"?"":"mute"}" style="color:${st.cls==="bad"?"var(--bad)":st.cls==="ok"?"var(--ok)":"var(--mute)"};font-weight:600">${esc(st.txt)}</p>
-      <p class="mute">Chaque enregistrement est envoyé automatiquement. Sans connexion, l'envoi se fait dès que le réseau revient.</p>
+      <label>Sauvegarde automatique</label>
+      <select id="g-delay">${[[0,"Après chaque modification"],[5,"Toutes les 5 minutes"],[15,"Toutes les 15 minutes"],[60,"Toutes les heures"]].map(([v,l])=>`<option value="${v}" ${(C.delay||0)===v?"selected":""}>${l}</option>`).join("")}</select>
+      <p class="mute">Une sauvegarde est aussi faite dès que vous quittez l'application. Sans connexion, l'envoi se fait dès que le réseau revient.</p>
       <button class="pri" style="width:100%;margin-bottom:8px" data-act="syncnow">Sauvegarder maintenant</button>
       <button style="width:100%;margin-bottom:8px" data-act="pull">Récupérer depuis le Sheet</button>
       <button class="danger" style="width:100%" data-act="disc">Déconnecter</button></div>`; }
@@ -676,6 +692,7 @@ document.addEventListener("click", ev => {
   }
 });
 document.addEventListener("change", ev => {
+  if(ev.target.id==="g-delay"){ C.delay=Number(ev.target.value); saveC(); toast(C.delay?`Sauvegarde toutes les ${C.delay>=60?"heures":C.delay+" min"}`:"Sauvegarde après chaque modification"); scheduleSync(); return; }
   if(ev.target.id==="f-piece"){ const p=ev.target.value.trim(); const last=sorted(S.entries).find(x=>x.piece===p);
     if(last){ if(!$("#f-client").value) $("#f-client").value=last.client||""; if(!$("#f-code").value) $("#f-code").value=last.code||""; } }
   if(ev.target.id==="restore" && ev.target.files[0]){
