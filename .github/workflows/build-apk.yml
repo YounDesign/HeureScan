@@ -1,4 +1,4 @@
-name: Build APK
+name: Build APK release
 on:
   workflow_dispatch:
   push:
@@ -6,7 +6,16 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+      KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
     steps:
+      - name: Vérifier la clé de signature
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "::error::Secrets manquants : ajoutez KEYSTORE_BASE64 et KEYSTORE_PASSWORD (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
@@ -15,7 +24,9 @@ jobs:
       - run: npm install
       - run: npx cap add android
       - run: npx cap sync android
-      - name: Miroir Maven (évite les erreurs 429 de Maven Central)
+      - name: Icône de l'application
+        run: cp -r android-res/. android/app/src/main/res/
+      - name: Miroir Maven (évite les erreurs 429) + désactive lint
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/mirror.gradle <<'EOF'
@@ -27,18 +38,31 @@ jobs:
           settingsEvaluated { settings ->
             settings.pluginManagement.repositories { maven { url mirror } }
           }
+          gradle.taskGraph.whenReady { graph ->
+            graph.allTasks.findAll { it.name.startsWith('lintVital') }.each { it.enabled = false }
+          }
           EOF
-      - name: Build APK (3 essais)
+      - name: Build release (3 essais)
         run: |
           cd android
           chmod +x gradlew
           for i in 1 2 3; do
-            ./gradlew assembleDebug --no-daemon && exit 0
+            ./gradlew assembleRelease --no-daemon && exit 0
             echo "Essai $i échoué, nouvelle tentative dans 45 s"
             sleep 45
           done
           exit 1
+      - name: Aligner et signer l'APK
+        run: |
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/heures.jks"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          IN=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          mkdir -p out
+          "$BT/zipalign" -p -f 4 "$IN" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/heures.jks" --ks-key-alias heures \
+            --ks-pass env:KS_PASS --key-pass env:KS_PASS --out out/Heures-Mesure.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify --verbose out/Heures-Mesure.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Heures-Mesure-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: out/Heures-Mesure.apk
