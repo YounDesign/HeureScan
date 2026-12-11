@@ -85,6 +85,8 @@ const TOKEN = 'CHANGEZ-MOI';
 
 const SHEET = 'Données';
 const BILAN = 'Bilan';
+const PIECES = 'Pièces';
+const HEAD_P = ['id','Pièce','Client','Code','Désignation'];
 const HEAD = ['id','Date','Début','Fin','Type','Client','Pièce','Code','Pièces','Heures','Note','Mois','H mesure','H programme'];
 
 function doGet() { return ContentService.createTextOutput('Heures Mesure : le script fonctionne.'); }
@@ -107,17 +109,19 @@ function handle_(p) {
     const rev = Number(props.getProperty('rev') || 0);
     const n = Math.max(0, sh.getLastRow() - 1);
     if (p.action === 'info') return { ok: true, rev: rev, count: n };
-    if (p.action === 'get') return { ok: true, rev: rev, entries: read_(sh, ss) };
+    if (p.action === 'get') return { ok: true, rev: rev, entries: read_(sh, ss), pieces: readPieces_(ss) };
     if (p.action === 'replace') {
       const entries = p.entries;
       if (!Array.isArray(entries)) return { ok: false, error: 'format' };
-      if (!entries.length && n > 0 && !p.force) return { ok: false, error: 'vide' };
+      const pieces = Array.isArray(p.pieces) ? p.pieces : null;
+      if (!entries.length && !(pieces && pieces.length) && n > 0 && !p.force) return { ok: false, error: 'vide' };
       const mine = (p.rev === null || p.rev === undefined) ? -1 : Number(p.rev);
       if (!p.force && n > 0 && mine !== rev) return { ok: false, error: 'conflict', rev: rev, count: n };
       snapshot_(ss, sh);
       write_(sh, entries);
+      if (pieces) writePieces_(ss, pieces);
       props.setProperty('rev', String(rev + 1));
-      return { ok: true, rev: rev + 1, count: entries.length };
+      return { ok: true, rev: rev + 1, count: entries.length, pcs: pieces ? pieces.length : 0 };
     }
     return { ok: false, error: 'action' };
   } finally { lock.releaseLock(); }
@@ -196,6 +200,29 @@ function snapshot_(ss, sh) {
     .sort().reverse().slice(7)
     .forEach(function (nm) { ss.deleteSheet(ss.getSheetByName(nm)); });
 }
+
+// Base pièces / clients / codes
+function writePieces_(ss, pieces) {
+  let sh = ss.getSheetByName(PIECES);
+  if (!sh) sh = ss.insertSheet(PIECES);
+  sh.clear();
+  sh.getRange(1, 1, 1, HEAD_P.length).setValues([HEAD_P]).setFontWeight('bold');
+  if (pieces.length) {
+    const rows = pieces.slice().sort(function (a, b) { return String(a.piece).localeCompare(String(b.piece)); })
+      .map(function (x) { return [x.id, x.piece || '', x.client || '', x.code || '', x.desc || '']; });
+    sh.getRange(2, 1, rows.length, HEAD_P.length).setNumberFormat('@');
+    sh.getRange(2, 1, rows.length, HEAD_P.length).setValues(rows);
+  }
+  sh.setFrozenRows(1);
+}
+
+function readPieces_(ss) {
+  const sh = ss.getSheetByName(PIECES);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, HEAD_P.length).getValues()
+    .filter(function (r) { return r[0] !== ''; })
+    .map(function (r) { return { id: String(r[0]), piece: String(r[1]), client: String(r[2]), code: String(r[3]), desc: String(r[4]) }; });
+}
 </script>
 <script>
 "use strict";
@@ -203,8 +230,8 @@ function snapshot_(ss, sh) {
 const KEY = "heures_mesure_v1";
 let S = load();
 function load(){
-  try{ const d = JSON.parse(localStorage.getItem(KEY)); if(d && Array.isArray(d.entries)) return d; }catch(e){}
-  return {entries:[], running:null};
+  try{ const d = JSON.parse(localStorage.getItem(KEY)); if(d && Array.isArray(d.entries)){ if(!Array.isArray(d.pieces)) d.pieces=[]; return d; } }catch(e){}
+  return {entries:[], pieces:[], running:null};
 }
 function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){ toast("Sauvegarde impossible"); } scheduleSync(); }
 const uid = () => Date.now().toString(36)+Math.random().toString(36).slice(2,6);
@@ -252,18 +279,29 @@ function totals(list){
 const view = {tab:"saisie", month: todayStr().slice(0,7), by:"piece", type:"mesure"};
 
 /* ================= Rendu ================= */
-const TABS = [["saisie","⏱","Chrono"],["journal","☰","Journal"],["bilan","∑","Bilan"],["reglages","⚙","Données"]];
+const TABS = [["saisie","⏱","Chrono"],["journal","☰","Journal"],["bilan","∑","Bilan"],["base","▤","Base"],["reglages","⚙","Données"]];
 function render(){
   $("#nav").innerHTML = TABS.map(([k,ic,l])=>`<button class="${view.tab===k?"on":""}" data-tab="${k}"><span class="ic">${ic}</span>${l}</button>`).join("");
-  $("#title").textContent = {saisie:"Chrono",journal:"Journal",bilan:"Bilan pièces / heure",reglages:"Données"}[view.tab];
+  $("#title").textContent = {saisie:"Chrono",journal:"Journal",bilan:"Bilan pièces / heure",base:"Base pièces & clients",reglages:"Données"}[view.tab];
   fillLists();
-  $("#view").innerHTML = ({saisie:vSaisie,journal:vJournal,bilan:vBilan,reglages:vReglages})[view.tab]();
+  $("#view").innerHTML = ({saisie:vSaisie,journal:vJournal,bilan:vBilan,base:vBase,reglages:vReglages})[view.tab]();
   if(view.tab==="saisie") tick();
 }
 function fillLists(){
-  const u = k => [...new Set(S.entries.map(e=>e[k]).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"fr",{numeric:true}));
+  const u = k => [...new Set([...S.pieces.map(e=>e[k]),...S.entries.map(e=>e[k])].filter(Boolean))].sort((a,b)=>a.localeCompare(b,"fr",{numeric:true}));
   for(const [id,k] of [["piece","piece"],["client","client"],["code","code"]])
     $("#dl-"+id).innerHTML = u(k).map(v=>`<option value="${esc(v)}">`).join("");
+}
+/* Retrouve client/code d'une pièce : la base d'abord, sinon la dernière saisie */
+function lookupPiece(p){
+  p=(p||"").trim(); if(!p) return null; const k=p.toLowerCase();
+  const c=S.pieces.find(x=>x.piece.trim().toLowerCase()===k); if(c) return {client:c.client||"",code:c.code||"",base:true};
+  const l=sorted(S.entries).find(x=>(x.piece||"").trim().toLowerCase()===k); return l?{client:l.client||"",code:l.code||"",base:false}:null;
+}
+function autofill(pSel,cSel,kSel){
+  const f=lookupPiece($(pSel).value); if(!f) return;
+  if(f.base){ $(cSel).value=f.client; $(kSel).value=f.code; }
+  else{ if(!$(cSel).value) $(cSel).value=f.client; if(!$(kSel).value) $(kSel).value=f.code; }
 }
 function monthBar(){
   return `<div class="month"><button data-act="mprev">‹</button><div class="lbl">${esc(monthLabel(view.month))}</div><button data-act="mnext">›</button><button data-act="mall" title="Tout afficher">${view.month==="all"?"Mois":"Tout"}</button></div>`;
@@ -279,7 +317,7 @@ function vSaisie(){
       <span class="badge ${r.type==="programme"?"prog":"mes"}">${r.type==="programme"?"Programme":"Mesure"} en cours</span>
       <div class="timer" id="elapsed">00:00:00</div>
       <div style="text-align:center"><b>${esc(r.piece)||"(sans n° de pièce)"}</b><div class="mute">${[r.client,r.code].filter(Boolean).map(esc).join(" · ")||"&nbsp;"}</div>
-      <div class="mute">Début ${hhmm(new Date(r.start))}</div></div>
+      <div class="mute">Début ${hhmm(new Date(r.start))} · <a href="#" data-act="editstart" style="color:var(--acc);font-weight:600">modifier</a></div></div>
       <div style="height:14px"></div>
       <button class="big stop" data-act="stop">■ Arrêter</button>
       <div style="height:8px"></div>
@@ -347,6 +385,54 @@ function vReglages(){
     <div class="card"><b>${S.entries.length} lignes enregistrées</b><br><button class="danger" style="margin-top:10px;width:100%" data-act="wipe">Tout effacer</button></div>`;
 }
 
+
+/* ================= Base pièces / clients ================= */
+function vBase(){
+  const q=(view.q||"").trim().toLowerCase();
+  const list=[...S.pieces].sort((a,b)=>a.piece.localeCompare(b.piece,"fr",{numeric:true}))
+    .filter(x=>!q||[x.piece,x.client,x.code,x.desc].join(" ").toLowerCase().includes(q));
+  let h=`<input id="b-q" type="search" placeholder="Rechercher (pièce, client, code…)" value="${esc(view.q||"")}" style="margin-bottom:10px">
+    <button class="pri" style="width:100%;margin-bottom:8px" data-act="addpiece">+ Ajouter une pièce</button>`;
+  const known=new Set(S.pieces.map(x=>x.piece.trim().toLowerCase()));
+  const missing=[...new Set(S.entries.map(e=>(e.piece||"").trim()).filter(p=>p&&!known.has(p.toLowerCase())))];
+  if(missing.length) h+=`<button style="width:100%;margin-bottom:12px" data-act="importpieces">Importer ${missing.length} pièce(s) déjà saisies</button>`;
+  if(!list.length) return h+`<div class="empty">${S.pieces.length?"Aucun résultat.":"Aucune pièce dans la base.<br>Ajoutez vos pièces avec leur client et leur code : ils se rempliront tout seuls au chrono."}</div>`;
+  h+=`<div class="mute" style="margin:6px 2px 8px">${S.pieces.length} pièce(s) · ${new Set(S.pieces.map(x=>x.client).filter(Boolean)).size} client(s)</div>`;
+  for(const x of list){
+    const t=totals(S.entries.filter(e=>(e.piece||"").trim().toLowerCase()===x.piece.trim().toLowerCase()));
+    h+=`<button class="item" data-editpiece="${x.id}"><div><div class="t">${esc(x.piece)}</div>
+      <div class="s">${[x.client,x.code].filter(Boolean).map(esc).join(" · ")||"—"}${x.desc?" · "+esc(x.desc):""}</div></div>
+      <div class="r">${t.rate==null?"":`<div class="t">${fmtN(t.rate)}</div><div class="s">pièces/h</div>`}</div></button>`;
+  }
+  return h;
+}
+function editPiece(x){
+  const edit=!!x.id, dlg=$("#dlg");
+  dlg.innerHTML=`<form method="dialog" id="pform"><h2>${edit?"Modifier la pièce":"Nouvelle pièce"}</h2>
+    <label>N° de pièce</label><input id="p-piece" autocomplete="off" value="${esc(x.piece||"")}" required>
+    <div class="row"><div><label>Client</label><input id="p-client" list="dl-client" autocomplete="off" value="${esc(x.client||"")}"></div>
+    <div><label>Code</label><input id="p-code" list="dl-code" autocomplete="off" value="${esc(x.code||"")}"></div></div>
+    <label>Désignation / remarque (facultatif)</label><input id="p-desc" autocomplete="off" value="${esc(x.desc||"")}">
+    <div style="height:14px"></div><div class="row"><button type="button" id="p-cancel">Annuler</button><button type="submit" class="pri">Enregistrer</button></div>
+    ${edit?`<button type="button" class="danger" id="p-del" style="width:100%;margin-top:8px">Supprimer de la base</button><p class="mute" style="margin:6px 0 0">Les mesures déjà enregistrées ne sont pas modifiées.</p>`:""}</form>`;
+  $("#p-cancel").onclick=()=>dlg.close();
+  if(edit) $("#p-del").onclick=()=>{ if(confirm("Supprimer cette pièce de la base ?")){ S.pieces=S.pieces.filter(y=>y.id!==x.id); save(); dlg.close(); render(); } };
+  $("#pform").onsubmit=ev=>{ ev.preventDefault();
+    const piece=$("#p-piece").value.trim(); if(!piece) return;
+    if(S.pieces.some(y=>y.id!==x.id && y.piece.trim().toLowerCase()===piece.toLowerCase())){ toast("Cette pièce existe déjà"); return; }
+    const row={id:x.id||uid(),piece,client:$("#p-client").value.trim(),code:$("#p-code").value.trim(),desc:$("#p-desc").value.trim()};
+    S.pieces = edit ? S.pieces.map(y=>y.id===x.id?row:y) : [...S.pieces,row];
+    save(); dlg.close(); render(); toast("Enregistré");
+  };
+  dlg.showModal();
+}
+function importPieces(){
+  const known=new Set(S.pieces.map(x=>x.piece.trim().toLowerCase())); let n=0;
+  for(const e of sorted(S.entries)){ const p=(e.piece||"").trim(); if(!p||known.has(p.toLowerCase())) continue;
+    known.add(p.toLowerCase()); S.pieces.push({id:uid(),piece:p,client:e.client||"",code:e.code||"",desc:""}); n++; }
+  save(); render(); toast(n+" pièce(s) importée(s)");
+}
+
 /* ================= Chrono ================= */
 function tick(){
   const el = $("#elapsed"); if(!el||!S.running) return;
@@ -364,6 +450,21 @@ function startRun(){
   if(!view.piece){ toast("Indiquez le n° de pièce"); $("#f-piece").focus(); return; }
   S.running = {type:view.type, piece:view.piece, client:view.client, code:view.code, start:Date.now()};
   save(); render();
+}
+function editStart(){
+  const r=S.running; if(!r) return; const dlg=$("#dlg"); const st=new Date(r.start);
+  dlg.innerHTML=`<form method="dialog" id="sform"><h2>Heure de départ</h2>
+    <p class="mute" style="margin:4px 0 0">Corrigez l'heure si vous avez lancé le chrono en retard.</p>
+    <label>Début de la session</label><input type="time" id="s-time" value="${hhmm(st)}" required>
+    <div class="row" style="margin-top:10px">${[5,10,15,30].map(m=>`<button type="button" data-minus="${m}">−${m} min</button>`).join("")}</div>
+    <div class="dur" id="s-dur"></div>
+    <div style="height:14px"></div><div class="row"><button type="button" id="s-cancel">Annuler</button><button type="submit" class="pri">Enregistrer</button></div></form>`;
+  const calc=()=>{ const v=$("#s-time").value; if(!v) return null; const [h,m]=v.split(":").map(Number); const d=new Date(); d.setHours(h,m,0,0); if(d.getTime()>Date.now()) d.setDate(d.getDate()-1); return d; };
+  const upd=()=>{ const d=calc(); $("#s-dur").textContent = d? `Durée écoulée : ${fmtH((Date.now()-d.getTime())/3600000)}` : ""; };
+  dlg.querySelectorAll("[data-minus]").forEach(b=>b.onclick=()=>{ const d=calc()||st; d.setMinutes(d.getMinutes()-Number(b.dataset.minus)); $("#s-time").value=hhmm(d); upd(); });
+  $("#s-time").oninput=upd; $("#s-cancel").onclick=()=>dlg.close();
+  $("#sform").onsubmit=ev=>{ ev.preventDefault(); const d=calc(); if(!d) return; S.running.start=d.getTime(); save(); dlg.close(); render(); toast("Heure de départ : "+hhmm(d)); };
+  upd(); dlg.showModal();
 }
 function stopRun(then){
   const r = S.running, now = new Date(), st = new Date(r.start);
@@ -395,8 +496,7 @@ function openDialog(e, opt){
   dlg.querySelectorAll("[data-dtype]").forEach(b=>b.onclick=()=>{
     type=b.dataset.dtype; dlg.querySelectorAll("[data-dtype]").forEach(x=>x.classList.toggle("on",x===b)); upd(); });
   $("#d-start").oninput=$("#d-end").oninput=upd;
-  $("#d-piece").onchange=()=>{ const p=$("#d-piece").value.trim(); const last=sorted(S.entries).find(x=>x.piece===p);
-    if(last){ if(!$("#d-client").value) $("#d-client").value=last.client||""; if(!$("#d-code").value) $("#d-code").value=last.code||""; } };
+  $("#d-piece").onchange=()=>autofill("#d-piece","#d-client","#d-code");
   $("#d-cancel").onclick=()=>dlg.close();
   if(edit) $("#d-del").onclick=()=>{ if(confirm("Supprimer cette ligne ?")){ S.entries=S.entries.filter(x=>x.id!==e.id); save(); dlg.close(); render(); toast("Supprimé"); } };
   $("#eform").onsubmit = ev => {
@@ -420,7 +520,7 @@ const CKEY = "heures_mesure_sync_v1";
 let C = (()=>{ try{ return JSON.parse(localStorage.getItem(CKEY))||{}; }catch(e){ return {}; } })(); // {url,token,rev,hash,last,err,remote}
 const saveC = () => { try{ localStorage.setItem(CKEY, JSON.stringify(C)); }catch(e){} };
 let syncBusy=false, syncTimer=null;
-const entHash = () => JSON.stringify(S.entries);
+const entHash = () => JSON.stringify([S.entries,S.pieces]);
 const pending = () => !!C.url && entHash()!==C.hash;
 async function gcall(payload){
   const r = await fetch(C.url,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(Object.assign({token:C.token},payload))});
@@ -438,11 +538,11 @@ async function syncNow(force){
   if(!C.url || syncBusy) return;
   const h = entHash();
   if(!force && h===C.hash){ renderStatus(); return; }
-  if(!S.entries.length && !force){ renderStatus(); return; }
+  if(!S.entries.length && !S.pieces.length && !force){ renderStatus(); return; }
   syncBusy=true; renderStatus();
   try{
-    const r = await gcall({action:"replace", entries:S.entries, rev:(C.rev==null?null:C.rev), force:!!force});
-    if(r.ok){ C.rev=r.rev; C.hash=h; C.last=Date.now(); C.err=""; C.since=0; }
+    const r = await gcall({action:"replace", entries:S.entries, pieces:S.pieces, rev:(C.rev==null?null:C.rev), force:!!force});
+    if(r.ok){ C.oldScript=(r.pcs===undefined); C.rev=r.rev; C.hash=h; C.last=Date.now(); C.err=""; C.since=0; }
     else if(r.error==="conflict"){ C.err="conflict"; C.remote=r.count; }
     else C.err = r.error==="vide" ? "" : (r.error||"erreur");
   }catch(e){ C.err="offline"; }
@@ -455,8 +555,10 @@ async function pullMerge(){
     if(!r.ok){ toast("Erreur : "+r.error); return false; }
     const ids = new Set(S.entries.map(e=>e.id)); let add=0;
     for(const e of r.entries) if(!ids.has(e.id)){ S.entries.push(e); add++; }
+    const pid=new Set(S.pieces.map(x=>x.id)); let addp=0;
+    for(const x of (r.pieces||[])) if(!pid.has(x.id)){ S.pieces.push(x); addp++; }
     C.rev=r.rev; C.err=""; saveC(); save(); render();
-    toast(add+" ligne(s) récupérée(s) depuis le Sheet"); return true;
+    toast(add+" ligne(s)"+(addp?` et ${addp} pièce(s)`:"")+" récupérée(s) depuis le Sheet"); return true;
   }catch(e){ toast("Pas de connexion"); return false; }
 }
 async function askConflict(){
@@ -503,6 +605,7 @@ function gCard(){
   if(C.url){ const st=statusInfo();
     return `<div class="card"><b>Google Sheet</b>
       <p class="${st.cls==="bad"?"":"mute"}" style="color:${st.cls==="bad"?"var(--bad)":st.cls==="ok"?"var(--ok)":"var(--mute)"};font-weight:600">${esc(st.txt)}</p>
+      ${C.oldScript&&S.pieces.length?`<p style="color:var(--bad);font-weight:600">⚠ La base pièces n'est pas sauvegardée : mettez à jour le script Google (collez la nouvelle version, puis Déployer › Gérer les déploiements › crayon › Nouvelle version).</p>`:""}
       <label>Sauvegarde automatique</label>
       <select id="g-delay">${[[0,"Après chaque modification"],[5,"Toutes les 5 minutes"],[15,"Toutes les 15 minutes"],[60,"Toutes les heures"]].map(([v,l])=>`<option value="${v}" ${(C.delay||0)===v?"selected":""}>${l}</option>`).join("")}</select>
       <p class="mute">Une sauvegarde est aussi faite dès que vous quittez l'application. Sans connexion, l'envoi se fait dès que le réseau revient.</p>
@@ -662,10 +765,12 @@ function exportXlsx(){
 
 /* ================= Evénements ================= */
 document.addEventListener("click", ev => {
+  const lk = ev.target.closest("a[data-act]"); if(lk){ ev.preventDefault(); if(lk.dataset.act==="editstart") editStart(); return; }
   const b = ev.target.closest("button"); if(!b) return;
   if(b.dataset.tab){ view.tab=b.dataset.tab; render(); scrollTo(0,0); return; }
   if(b.dataset.type){ readStartForm(); view.type=b.dataset.type; render(); return; }
   if(b.dataset.by){ view.by=b.dataset.by; render(); return; }
+  if(b.dataset.editpiece){ const x=S.pieces.find(y=>y.id===b.dataset.editpiece); if(x) editPiece({...x}); return; }
   if(b.dataset.edit){ const e=S.entries.find(x=>x.id===b.dataset.edit); if(e) openDialog({...e}); return; }
   switch(b.dataset.act){
     case "mprev": if(view.month==="all") view.month=todayStr().slice(0,7); view.month=shiftMonth(view.month,-1); render(); break;
@@ -673,6 +778,9 @@ document.addEventListener("click", ev => {
     case "mall": view.month = view.month==="all" ? todayStr().slice(0,7) : "all"; render(); break;
     case "start": startRun(); break;
     case "stop": stopRun(); break;
+    case "editstart": editStart(); break;
+    case "addpiece": editPiece({}); break;
+    case "importpieces": importPieces(); break;
     case "switch": { const r=S.running; const nt=r.type==="programme"?"mesure":"programme";
       stopRun(()=>{ S.running={type:nt,piece:r.piece,client:r.client,code:r.code,start:Date.now()}; save(); render(); }); break; }
     case "cancelrun": if(confirm("Annuler la session en cours sans l'enregistrer ?")){ S.running=null; save(); render(); } break;
@@ -688,16 +796,18 @@ document.addEventListener("click", ev => {
     case "csvdet": exportDetail(); break;
     case "bak": sendFile(`sauvegarde-heures-${todayStr()}.json`, JSON.stringify(S), "application/json"); break;
     case "restore": $("#restore").click(); break;
-    case "wipe": if(confirm("Effacer TOUTES les données de ce téléphone ?") && confirm("Vraiment tout effacer ? C'est définitif.")){ S={entries:[],running:null}; save(); render(); } break;
+    case "wipe": if(confirm("Effacer TOUTES les données de ce téléphone ?") && confirm("Vraiment tout effacer ? C'est définitif.")){ S={entries:[],pieces:[],running:null}; save(); render(); } break;
   }
+});
+document.addEventListener("input", ev => {
+  if(ev.target.id==="b-q"){ view.q=ev.target.value; const pos=ev.target.selectionStart; render(); const i=$("#b-q"); i.focus(); try{i.setSelectionRange(pos,pos);}catch(e){} }
 });
 document.addEventListener("change", ev => {
   if(ev.target.id==="g-delay"){ C.delay=Number(ev.target.value); saveC(); toast(C.delay?`Sauvegarde toutes les ${C.delay>=60?"heures":C.delay+" min"}`:"Sauvegarde après chaque modification"); scheduleSync(); return; }
-  if(ev.target.id==="f-piece"){ const p=ev.target.value.trim(); const last=sorted(S.entries).find(x=>x.piece===p);
-    if(last){ if(!$("#f-client").value) $("#f-client").value=last.client||""; if(!$("#f-code").value) $("#f-code").value=last.code||""; } }
+  if(ev.target.id==="f-piece") autofill("#f-piece","#f-client","#f-code");
   if(ev.target.id==="restore" && ev.target.files[0]){
     const rd=new FileReader(); rd.onload=()=>{ try{ const d=JSON.parse(rd.result); if(!Array.isArray(d.entries)) throw 0;
-      if(confirm(`Remplacer les données actuelles par la sauvegarde (${d.entries.length} lignes) ?`)){ S={entries:d.entries,running:d.running||null}; save(); render(); toast("Restauré"); } }
+      if(confirm(`Remplacer les données actuelles par la sauvegarde (${d.entries.length} lignes) ?`)){ S={entries:d.entries,pieces:Array.isArray(d.pieces)?d.pieces:[],running:d.running||null}; save(); render(); toast("Restauré"); } }
       catch(e){ toast("Fichier invalide"); } }; rd.readAsText(ev.target.files[0]); ev.target.value="";
   }
 });
